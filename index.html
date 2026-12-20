@@ -9,31 +9,28 @@ function local(date){const t=Office.context.mailbox.convertToLocalClientTime(dat
 function parse(html){
  const out={};
  const doc=new DOMParser().parseFromString(html||'','text/html');
- // First use field identifiers when Outlook preserves them.
- doc.querySelectorAll('[data-fiche-field]').forEach(el=>{
-   const key=el.getAttribute('data-fiche-field');
-   if(names.includes(key))out[key]=el.textContent.trim();
- });
- // Outlook can remove custom HTML attributes. Fall back to the visible table labels.
- const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
- const byLabel={};
- names.forEach(k=>byLabel[normalize(labels[k])]=k);
- doc.querySelectorAll('tr').forEach(row=>{
-   const cells=Array.from(row.children).filter(el=>/^(TD|TH)$/i.test(el.tagName));
-   if(cells.length<2)return;
-   const key=byLabel[normalize(cells[0].textContent)];
-   if(key && (out[key]===undefined || out[key]===''))out[key]=cells[1].innerText?.trim()||cells[1].textContent.trim();
- });
- for(const k of ['creation','confirmation','date']){
-   if(out[k] && /^\d{2}\/\d{2}\/\d{4}$/.test(out[k])){
-     const a=out[k].split('/');out[k]=a[2]+'-'+a[1]+'-'+a[0];
+ const normalize=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+ const byLabel={};names.forEach(k=>byLabel[normalize(labels[k])]=k);
+ // First try preserved identifiers, then cells, then Outlook's vertically stacked layout.
+ doc.querySelectorAll('[data-fiche-field]').forEach(el=>{const k=el.getAttribute('data-fiche-field');if(names.includes(k))out[k]=el.textContent.trim()});
+ doc.querySelectorAll('tr').forEach(tr=>{const cells=Array.from(tr.children).filter(e=>/^(TD|TH)$/i.test(e.tagName));if(cells.length>=2){const k=byLabel[normalize(cells[0].textContent)];if(k&&out[k]===undefined)out[k]=cells.slice(1).map(e=>e.textContent.trim()).join(' ').trim()}});
+ // Outlook can turn each label and its value into separate lines or paragraphs.
+ const lines=String(doc.body.innerText||doc.body.textContent||'').replace(/\u00a0/g,' ').split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+ for(let i=0;i<lines.length;i++){
+   const key=byLabel[normalize(lines[i])];if(!key||out[key]!==undefined)continue;
+   const collected=[];
+   for(let j=i+1;j<lines.length;j++){
+     if(byLabel[normalize(lines[j])])break;
+     collected.push(lines[j]);
    }
+   out[key]=collected.join('\n').trim();
  }
+ for(const k of ['creation','confirmation','date']){if(out[k]&&/^\d{2}\/\d{2}\/\d{4}$/.test(out[k])){const a=out[k].split('/');out[k]=a[2]+'-'+a[1]+'-'+a[0]}}
  return out;
 }
 function fill(data){for(let k of names){if(['confirme','lieu'].includes(k))continue;if(data[k]!==undefined&&form.elements[k])form.elements[k].value=data[k]}if(data.lieu){const r=Array.from(form.querySelectorAll('input[name=lieu]')).find(x=>x.value===data.lieu);if(r)r.checked=true}document.getElementById('confirme').checked=data.confirme==='Oui'}
 function updateConfirmation(){if(document.getElementById('confirme').checked){if(!form.elements.confirmation.value)form.elements.confirmation.value=today()}else form.elements.confirmation.value=''}document.getElementById('confirme').addEventListener('change',updateConfirmation);
-async function load(){if(!item)return;loaded=false;apply.disabled=true;reload.disabled=true;msg('Lecture du rendez-vous…');try{let [start,end,body]=await Promise.all([read(item.start),read(item.end),bodyRead()]);const a=local(start),b=local(end);if(a.date!==b.date)throw Error('Rendez-vous sur deux jours non pris en charge par ce test.');form.reset();form.elements.creation.value=today();const data=parse(body);fill(data);form.elements.date.value=a.date;form.elements.debut.value=a.time;form.elements.fin.value=b.time;if(!form.elements.creation.value)form.elements.creation.value=today();loaded=Object.keys(data).length>0 || !body || !body.trim();apply.disabled=!loaded;msg(Object.keys(data).length?'Fiche existante rechargée ('+Object.keys(data).length+' champs).':'Aucune fiche structurée reconnue dans la description Outlook. Ne mettez pas à jour ce rendez-vous avant vérification.')}catch(e){msg('Lecture impossible : '+e.message)}finally{reload.disabled=false}}
+async function load(){if(!item)return;loaded=false;apply.disabled=true;reload.disabled=true;msg('Lecture du rendez-vous…');try{let [start,end,body]=await Promise.all([read(item.start),read(item.end),bodyRead()]);const a=local(start),b=local(end);if(a.date!==b.date)throw Error('Rendez-vous sur deux jours non pris en charge par ce test.');form.reset();form.elements.creation.value=today();const data=parse(body);fill(data);form.elements.date.value=a.date;form.elements.debut.value=a.time;form.elements.fin.value=b.time;if(!form.elements.creation.value)form.elements.creation.value=today();loaded=Object.keys(data).length>0 || !body || !body.trim();apply.disabled=!loaded;msg(Object.keys(data).length?'Fiche rechargée : '+Object.keys(data).length+' champs reconnus.':'Aucun champ reconnu dans la description. Ne modifiez pas ce rendez-vous.')}catch(e){msg('Lecture impossible : '+e.message)}finally{reload.disabled=false}}
 if(window.Office&&Office.onReady){Office.onReady(info=>{item=Office.context?.mailbox?.item;connected=info.host===Office.HostType.Outlook&&!!item?.body?.getAsync&&!!item?.subject?.setAsync&&!!item?.start?.getAsync;if(connected){ready.textContent='Connecté au rendez-vous Outlook.';load()}else ready.textContent='Aperçu local : ouvrez la fiche depuis un rendez-vous Outlook pour enregistrer.'}).catch(e=>ready.textContent='Connexion impossible : '+e.message)}else ready.textContent='Aperçu local : Office.js indisponible.';
 reload.addEventListener('click',load);document.getElementById('previewbtn').addEventListener('click',()=>{preview.style.display='block';preview.innerHTML=htmlBody(values());msg('Aperçu uniquement, aucune modification Outlook.')});apply.addEventListener('click',async()=>{if(!connected||!loaded){msg('Ouvrez un rendez-vous Outlook et rechargez la fiche.');return}if(!form.reportValidity()){msg('Veuillez remplir les champs obligatoires.');return}if(!document.getElementById('autorise').checked){msg('Cochez la confirmation avant de continuer.');return}const d=values();apply.disabled=true;let step='objet';try{await write(item.subject,d.client);step='lieu';await write(item.location,d.lieu==='Chez le client'?d.adresse:"A l'entreprise");step='fiche HTML';await write(item.body,htmlBody(d),{coercionType:Office.CoercionType.Html});msg('Fiche HTML transmise au rendez-vous. Vérifiez la mise en page puis sélectionnez Enregistrer dans Outlook.')}catch(e){msg('Blocage à l’étape '+step+' : '+e.message+'. Vérifiez les modifications éventuelles dans Outlook.')}finally{apply.disabled=false}});
 })();</script></body></html>
