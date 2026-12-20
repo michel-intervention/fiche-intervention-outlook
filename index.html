@@ -24,39 +24,39 @@ function local(date){const t=Office.context.mailbox.convertToLocalClientTime(dat
 function parse(html){
  const out={};
  const doc=new DOMParser().parseFromString(html||'','text/html');
- const normalize=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
- const byLabel={};names.forEach(k=>byLabel[normalize(labels[k])]=k);
- // First try preserved identifiers, then cells, then Outlook's vertically stacked layout.
- doc.querySelectorAll('[data-fiche-field]').forEach(el=>{const k=el.getAttribute('data-fiche-field');if(names.includes(k))out[k]=el.textContent.trim()});
- doc.querySelectorAll('tr').forEach(tr=>{const cells=Array.from(tr.children).filter(e=>/^(TD|TH)$/i.test(e.tagName));if(cells.length>=2){const k=byLabel[normalize(cells[0].textContent)];if(k&&out[k]===undefined)out[k]=cells.slice(1).map(e=>e.textContent.trim()).join(' ').trim()}});
- // New V6 vertical cards: recover values by adjacent visible labels if custom attributes are stripped.
- doc.querySelectorAll('div').forEach(el=>{
-   if(el.children.length!==0)return;
-   const key=byLabel[normalize(el.textContent)];
-   if(!key||out[key]!==undefined)return;
-   const next=el.nextElementSibling;
-   if(next && next.tagName==='DIV')out[key]=next.textContent.trim();
+ const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+ const map={};names.forEach(k=>map[norm(labels[k])]=k);
+ const put=(k,v)=>{const value=String(v||'').trim();if(k&&value&&!out[k])out[k]=value};
+ // Outlook sometimes preserves the identifiers but leaves their content empty.
+ doc.querySelectorAll('[data-fiche-field]').forEach(el=>put(el.getAttribute('data-fiche-field'),el.textContent));
+ doc.querySelectorAll('tr').forEach(tr=>{const c=Array.from(tr.children).filter(e=>/^(TD|TH)$/i.test(e.tagName));if(c.length>1)put(map[norm(c[0].textContent)],c.slice(1).map(e=>e.textContent).join(' '))});
+ // Read the label and its next non-empty sibling, even if Outlook adds wrappers.
+ doc.querySelectorAll('div,p,td,span,strong').forEach(el=>{
+   if(el.children.length && el.querySelector('div,p,td,span,strong'))return;
+   const key=map[norm(el.textContent)];if(!key||out[key])return;
+   let next=el.nextElementSibling;
+   while(next&&!next.textContent.trim())next=next.nextElementSibling;
+   if(next && !map[norm(next.textContent)])put(key,next.textContent);
  });
- // V6 client appears as a prominent heading rather than a repeated field.
- if(out.client===undefined){
-   const heading=Array.from(doc.querySelectorAll('div')).find(el=>el.getAttribute('style')?.includes('font-size:21px')&&el.getAttribute('style')?.includes('font-weight:bold'));
-   if(heading)out.client=heading.textContent.trim();
- }
- // Outlook can turn each label and its value into separate lines or paragraphs.
- const lines=String(doc.body.innerText||doc.body.textContent||'').replace(/\u00a0/g,' ').split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+ // Text-only fallback for HTML reformatted by Outlook.
+ const raw=doc.body.innerText||doc.body.textContent||'';
+ const lines=raw.replace(/\u00a0/g,' ').split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
  for(let i=0;i<lines.length;i++){
-   const key=byLabel[normalize(lines[i])];if(!key||out[key]!==undefined)continue;
-   const collected=[];
-   for(let j=i+1;j<lines.length;j++){
-     if(byLabel[normalize(lines[j])])break;
-     collected.push(lines[j]);
+   const line=lines[i],colon=line.indexOf(':');
+   if(colon>0){const key=map[norm(line.slice(0,colon))];if(key)put(key,line.slice(colon+1));}
+   const key=map[norm(line)];if(key&&!out[key]){
+     for(let j=i+1;j<lines.length;j++){
+       if(map[norm(lines[j])])break;
+       put(key,lines[j]);break;
+     }
    }
-   out[key]=collected.join('\n').trim();
  }
- for(const k of ['creation','confirmation','date']){if(out[k]&&/^\d{2}\/\d{2}\/\d{4}$/.test(out[k])){const a=out[k].split('/');out[k]=a[2]+'-'+a[1]+'-'+a[0]}}
+ // The client is a prominent heading, not a labeled field, in V6.
+ if(!out.client){const title=Array.from(doc.querySelectorAll('div')).find(el=>/font-size\s*:\s*21px/i.test(el.getAttribute('style')||'') && el.children.length===0);if(title)put('client',title.textContent)}
+ for(const k of ['creation','confirmation','date']){if(out[k]&&/^\d{2}\/\d{2}\/\d{4}$/.test(out[k])){const x=out[k].split('/');out[k]=x[2]+'-'+x[1]+'-'+x[0]}}
  return out;
 }
-function fill(data){for(let k of names){if(['confirme','lieu'].includes(k))continue;if(data[k]!==undefined&&form.elements[k])form.elements[k].value=data[k]}if(data.lieu){const r=Array.from(form.querySelectorAll('input[name=lieu]')).find(x=>x.value===data.lieu);if(r)r.checked=true}document.getElementById('confirme').checked=data.confirme==='Oui'}
+function fill(data){for(let k of names){if(['confirme','lieu'].includes(k))continue;if(data[k]!==undefined&&data[k]!==''&&form.elements[k])form.elements[k].value=data[k]}if(data.lieu){const r=Array.from(form.querySelectorAll('input[name=lieu]')).find(x=>x.value===data.lieu);if(r)r.checked=true}document.getElementById('confirme').checked=data.confirme==='Oui'}
 const SELECT_KEY='ficheRendezVousV5Personnes';const baseNames=['Christine','Laetitia','Nicolas'];
 function storedNames(){try{const x=JSON.parse(localStorage.getItem(SELECT_KEY)||'[]');return Array.isArray(x)?x.filter(v=>typeof v==='string'&&v.trim()).slice(0,80):[]}catch(e){return []}}
 let customNames=storedNames();
@@ -66,14 +66,18 @@ document.getElementById('ajouterNom').addEventListener('click',()=>{const el=doc
 document.getElementById('retirerNom').addEventListener('click',()=>{const name=form.elements.prisPar.value;if(!customNames.includes(name)){msg('Sélectionnez un nom personnalisé à retirer. Christine, Laetitia et Nicolas restent disponibles.');return}customNames=customNames.filter(n=>n!==name);if(saveNames()){refreshNames('');msg('Nom retiré de la liste locale, sans modifier les rendez-vous existants.')}});
 refreshNames();
 function updateConfirmation(){if(document.getElementById('confirme').checked){if(!form.elements.confirmation.value)form.elements.confirmation.value=today()}else form.elements.confirmation.value=''}document.getElementById('confirme').addEventListener('change',updateConfirmation);
-async function load(){if(!item)return;loaded=false;apply.disabled=true;msg('Lecture du rendez-vous…');try{let [start,end,body]=await Promise.all([read(item.start),read(item.end),bodyRead()]);const a=local(start),b=local(end);if(a.date!==b.date)throw Error('Rendez-vous sur deux jours non pris en charge par ce test.');form.reset();form.elements.creation.value=today();const data=parse(body);refreshNames(data.prisPar||'');fill(data);form.elements.date.value=a.date;form.elements.debut.value=a.time;form.elements.fin.value=b.time;if(!form.elements.creation.value)form.elements.creation.value=today();const plain=new DOMParser().parseFromString(body||'','text/html').body.textContent.replace(/\u00a0/g,' ').trim();
+async function load(){if(!item)return;loaded=false;apply.disabled=true;msg('Lecture du rendez-vous…');try{let [start,end,body]=await Promise.all([read(item.start),read(item.end),bodyRead()]);const a=local(start),b=local(end);if(a.date!==b.date)throw Error('Rendez-vous sur deux jours non pris en charge par ce test.');form.reset();form.elements.creation.value=today();const data=parse(body);
+ // Recover the title and location from the Outlook item if HTML was reformatted.
+ if(!data.client && item.subject?.getAsync){try{const subject=await read(item.subject);if(subject)data.client=subject.trim()}catch(e){}}
+ if(!data.adresse && item.location?.getAsync){try{const loc=await read(item.location);if(loc && loc!=="A l'entreprise" && loc!=="À l’entreprise")data.adresse=loc.trim()}catch(e){}}
+ refreshNames(data.prisPar||'');fill(data);form.elements.date.value=a.date;form.elements.debut.value=a.time;form.elements.fin.value=b.time;if(!form.elements.creation.value)form.elements.creation.value=today();const plain=new DOMParser().parseFromString(body||'','text/html').body.textContent.replace(/\u00a0/g,' ').trim();
  const isNew=!item.itemId;
  const emptyDescription=!plain;
- const recognized=Object.keys(data).length>0;
- loaded=recognized || isNew || emptyDescription;
+ const recognized=Object.values(data).some(v=>String(v||'').trim());
+ loaded=(recognized && !!data.client) || isNew || emptyDescription;
  apply.disabled=!loaded;
- msg(recognized?'Fiche rechargée : '+Object.keys(data).length+' champs reconnus.':
+ msg(recognized?'Fiche rechargée : '+Object.values(data).filter(v=>String(v||'').trim()).length+' valeurs retrouvées. Vérifiez les champs avant toute mise à jour.':
      (isNew?'Nouveau rendez-vous : fiche prête à saisir.':emptyDescription?'Description vide : fiche prête à saisir.':'Description existante non reconnue : mise à jour bloquée.'))}catch(e){msg('Lecture impossible : '+e.message)}}
 if(window.Office&&Office.onReady){Office.onReady(info=>{item=Office.context?.mailbox?.item;connected=info.host===Office.HostType.Outlook&&!!item?.body?.getAsync&&!!item?.subject?.setAsync&&!!item?.start?.getAsync;if(connected){ready.textContent='Connecté au rendez-vous Outlook.';load()}else ready.textContent='Aperçu local : ouvrez la fiche depuis un rendez-vous Outlook pour enregistrer.'}).catch(e=>ready.textContent='Connexion impossible : '+e.message)}else ready.textContent='Aperçu local : Office.js indisponible.';
-document.getElementById('previewbtn').addEventListener('click',()=>{preview.style.display='block';preview.innerHTML=htmlBody(values());msg('Aperçu uniquement, aucune modification Outlook.')});apply.addEventListener('click',async()=>{if(!connected||!loaded){msg('Ouvrez un rendez-vous Outlook et rechargez la fiche.');return}if(!form.reportValidity()){msg('Veuillez remplir les champs obligatoires.');return}const d=values();apply.disabled=true;let step='objet';try{await write(item.subject,d.client);step='lieu';await write(item.location,d.lieu==='Chez le client'?d.adresse:"A l'entreprise");step='fiche HTML';await write(item.body,htmlBody(d),{coercionType:Office.CoercionType.Html});msg('Fiche HTML transmise au rendez-vous. Vérifiez la mise en page puis sélectionnez Enregistrer dans Outlook.')}catch(e){msg('Blocage à l’étape '+step+' : '+e.message+'. Vérifiez les modifications éventuelles dans Outlook.')}finally{apply.disabled=false}});
+document.getElementById('previewbtn').addEventListener('click',()=>{preview.style.display='block';preview.innerHTML=htmlBody(values());msg('Aperçu uniquement, aucune modification Outlook.')});apply.addEventListener('click',async()=>{if(!connected||!loaded){msg('Ouvrez un rendez-vous Outlook et rechargez la fiche.');return}if(!form.reportValidity()){msg('Veuillez remplir les champs obligatoires.');return}const d=values();if(item.itemId && (!d.client.trim() || !d.adresse.trim())){msg('Client ou adresse manquant : mise à jour bloquée pour protéger le rendez-vous.');return}apply.disabled=true;let step='objet';try{await write(item.subject,d.client);step='lieu';await write(item.location,d.lieu==='Chez le client'?d.adresse:"A l'entreprise");step='fiche HTML';await write(item.body,htmlBody(d),{coercionType:Office.CoercionType.Html});msg('Fiche HTML transmise au rendez-vous. Vérifiez la mise en page puis sélectionnez Enregistrer dans Outlook.')}catch(e){msg('Blocage à l’étape '+step+' : '+e.message+'. Vérifiez les modifications éventuelles dans Outlook.')}finally{apply.disabled=false}});
 })();</script></body></html>
